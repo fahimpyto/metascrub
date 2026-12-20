@@ -5,11 +5,13 @@ import click
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
+from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 from rich import box
 
 from metascrub.scanner import scan_and_analyze, analyze_file
 from metascrub.cleaner import clean_file, get_format
 from metascrub.injector import make_organic_exif_blob, make_design_exif_blob, make_custom_exif_blob
+from metascrub.batch import process_batch
 
 
 def _fmt_size(size: int) -> str:
@@ -93,12 +95,12 @@ def run_interactive_scan(console: Console, scan_path: Path, recursive: bool = Fa
             console.print("[yellow]No valid selection.[/yellow]")
             continue
 
-        # Process each selected image
-        for idx in selected:
+        if len(selected) == 1:
+            idx = selected[0]
             r = results[idx]
-            file_path = Path(r["path"])
-            fmt = r.get("format")
-            _process_image(console, file_path, fmt, idx + 1)
+            _process_image(console, Path(r["path"]), r.get("format"), idx + 1)
+        else:
+            _process_batch(console, [Path(results[idx]["path"]) for idx in selected])
 
 
 def _process_image(console: Console, file_path: Path, fmt: str | None, num: int):
@@ -141,6 +143,207 @@ def _process_image(console: Console, file_path: Path, fmt: str | None, num: int)
             raise SystemExit(0)
         else:
             console.print("[red]Invalid option.[/red]")
+
+
+def _process_batch(console: Console, files: list[Path]):
+    while True:
+        console.print()
+        console.print(Panel(
+            f"[bold cyan]Batch mode[/bold cyan] - {len(files)} images selected\n"
+            f"All results will be saved to the output/ folder",
+            border_style="blue"
+        ))
+
+        table = Table(box=box.SIMPLE, style="bold")
+        table.add_column("Option", style="dim", width=6)
+        table.add_column("Action", style="cyan")
+        table.add_row("[1]", "Info - Show ALL metadata for all selected")
+        table.add_row("[2]", "Clean - Strip AI metadata for all → output/ folder")
+        table.add_row("[3]", "Data Manipulate - Modify metadata for all")
+        table.add_row("[4]", "← Back to scan results")
+        table.add_row("[5]", "Exit")
+        console.print(table)
+
+        try:
+            action = click.prompt("Choose", default="", show_default=False).strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            console.print("\n[yellow]Back to scan results.[/yellow]")
+            return
+
+        if action in ("1", "info"):
+            _batch_info(console, files)
+        elif action in ("2", "clean"):
+            _run_batch_action(console, files, "clean", "Cleaning")
+        elif action in ("3", "data"):
+            _batch_data_manipulate(console, files)
+        elif action in ("4", "back"):
+            return
+        elif action in ("5", "exit"):
+            console.print("[yellow]Exited.[/yellow]")
+            raise SystemExit(0)
+        else:
+            console.print("[red]Invalid option.[/red]")
+
+
+def _batch_info(console: Console, files: list[Path]):
+    from metascrub.dumper import dump_image
+    from metascrub.formatter import print_dump
+    for f in files:
+        console.print(f"\n[bold cyan]── {f.name} ──[/bold cyan]")
+        try:
+            print_dump(console, dump_image(f))
+        except Exception as e:
+            console.print(f"[red]Error: {e}[/red]")
+    click.pause("Press any key to continue...")
+
+
+def _batch_data_manipulate(console: Console, files: list[Path]):
+    while True:
+        console.print()
+        console.print(f"[bold]Data Manipulation - [cyan]{len(files)} images[/cyan][/bold]")
+        table = Table(box=box.SIMPLE)
+        table.add_column("Option", style="dim", width=8)
+        table.add_column("Action", style="cyan")
+        table.add_row("[A]", "Auto Organic - inject realistic camera EXIF for all")
+        table.add_row("[C]", "Custom Edit - type metadata once, apply to all")
+        table.add_row("[D]", "Add Design App - Photoshop/Procreate/Canva style")
+        table.add_row("[B]", "← Back")
+        console.print(table)
+
+        try:
+            action = click.prompt("Choose", default="", show_default=False).strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            console.print("\n[yellow]Back.[/yellow]")
+            return
+
+        if action in ("a", "auto"):
+            _run_batch_action(console, files, "organic", "Injecting organic EXIF")
+        elif action in ("c", "custom"):
+            params = _prompt_custom_exif(
+                console, f"Custom EXIF (applied to all {len(files)} images)"
+            )
+            if params is None:
+                continue
+            _run_batch_action(
+                console, files, "custom", "Injecting custom EXIF", custom_params=params
+            )
+        elif action in ("d", "design"):
+            _run_batch_action(console, files, "design", "Injecting design-app metadata")
+        elif action in ("b", "back"):
+            return
+        else:
+            console.print("[red]Invalid option.[/red]")
+
+
+def _run_batch_action(
+    console: Console,
+    files: list[Path],
+    action: str,
+    label: str,
+    custom_params: dict | None = None,
+):
+    out_dir = Path("output").resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[cyan]{task.description}"),
+        BarColumn(),
+        TextColumn("{task.completed}/{task.total}"),
+        console=console,
+    ) as progress:
+        task = progress.add_task(f"{label}...", total=len(files))
+
+        def on_progress(i: int, total: int, result):
+            progress.update(
+                task, advance=1,
+                description=f"{label} ({i}/{total}): {result.source.name}",
+            )
+
+        results = process_batch(
+            files, out_dir, action,
+            custom_params=custom_params,
+            on_progress=on_progress,
+        )
+
+    saved = [r for r in results if r.ok]
+    failed = [r for r in results if not r.ok]
+
+    console.print()
+    summary = Table(
+        box=box.SIMPLE,
+        title=f"{label} - {len(saved)} saved, {len(failed)} failed",
+    )
+    summary.add_column("File", style="cyan")
+    summary.add_column("Result")
+    for r in results:
+        if r.ok:
+            summary.add_row(r.source.name, f"[green]→ output/{r.output.name}[/green]")
+        else:
+            summary.add_row(f"[red]{r.source.name}[/red]", f"[red]✗ {r.error}[/red]")
+    console.print(summary)
+    console.print(f"[green]Saved {len(saved)} image(s) to {out_dir}[/green]")
+    if failed:
+        console.print(f"[red]{len(failed)} image(s) failed.[/red]")
+
+    click.pause("Press any key to continue...")
+
+
+def _prompt_custom_exif(console: Console, title: str) -> dict | None:
+    console.print(f"  [bold]{title}:[/bold]")
+    console.print("  (press Enter to skip any field, or Ctrl+C to cancel at any time)")
+
+    try:
+        make = click.prompt("    Camera Make", default="").strip()
+        model = click.prompt("    Camera Model", default="").strip()
+        lens = click.prompt("    Lens", default="").strip()
+        software = click.prompt("    Software", default="").strip()
+        date_str = click.prompt("    Date/Time (YYYY:MM:DD HH:MM:SS)", default="").strip()
+        iso_raw = click.prompt("    ISO", default="").strip()
+        fstop_raw = click.prompt("    F-Stop (e.g. 2.8)", default="").strip()
+        shutter_raw = click.prompt("    Shutter Speed (e.g. 1/250)", default="").strip()
+        focal_raw = click.prompt("    Focal Length (e.g. 50)", default="").strip()
+        description = click.prompt("    Image Description", default="").strip()
+        artist = click.prompt("    Artist", default="").strip()
+        copyright_s = click.prompt("    Copyright", default="").strip()
+    except (KeyboardInterrupt, EOFError):
+        console.print("\n[yellow]Cancelled custom edit.[/yellow]")
+        return None
+
+    iso = int(iso_raw) if iso_raw.isdigit() else None
+    focal = (int(focal_raw), 1) if focal_raw.isdigit() else None
+    fnumber_val = None
+    if fstop_raw:
+        try:
+            fval = float(fstop_raw)
+            fnumber_val = (int(fval * 10), 10)
+        except ValueError:
+            pass
+    shutter_val = None
+    if shutter_raw:
+        try:
+            if "/" in shutter_raw:
+                num, den = shutter_raw.split("/")
+                shutter_val = (int(num), int(den))
+            else:
+                shutter_val = (1, int(shutter_raw))
+        except ValueError:
+            pass
+
+    return {
+        "make": make or None,
+        "model": model or None,
+        "lens": lens or None,
+        "software": software or None,
+        "date_str": date_str or None,
+        "iso": iso,
+        "fnumber": fnumber_val,
+        "shutter": shutter_val,
+        "focal": focal,
+        "description": description or None,
+        "artist": artist or None,
+        "copyright_s": copyright_s or None,
+    }
 
 
 def _show_info(console: Console, file_path: Path, fmt: str | None):
@@ -258,58 +461,13 @@ def _data_manipulate(console: Console, file_path: Path, fmt: str | None):
             click.pause("Press any key to continue...")
 
         elif action in ("c", "custom"):
-            console.print(f"  [bold]Custom EXIF for [cyan]{file_path.name}[/cyan]:[/bold]")
-            console.print("  (press Enter to skip any field, or Ctrl+C / type 'b' to cancel at any time)")
-
-            try:
-                make = click.prompt("    Camera Make", default="").strip()
-                model = click.prompt("    Camera Model", default="").strip()
-                lens = click.prompt("    Lens", default="").strip()
-                software = click.prompt("    Software", default="").strip()
-                date_str = click.prompt("    Date/Time (YYYY:MM:DD HH:MM:SS)", default="").strip()
-                iso_raw = click.prompt("    ISO", default="").strip()
-                fstop_raw = click.prompt("    F-Stop (e.g. 2.8)", default="").strip()
-                shutter_raw = click.prompt("    Shutter Speed (e.g. 1/250)", default="").strip()
-                focal_raw = click.prompt("    Focal Length (e.g. 50)", default="").strip()
-                description = click.prompt("    Image Description", default="").strip()
-                artist = click.prompt("    Artist", default="").strip()
-                copyright_s = click.prompt("    Copyright", default="").strip()
-            except (KeyboardInterrupt, EOFError):
-                console.print("\n[yellow]Cancelled custom edit.[/yellow]")
-                continue
-
-            iso = int(iso_raw) if iso_raw.isdigit() else None
-            focal = (int(focal_raw), 1) if focal_raw.isdigit() else None
-            fnumber_val = None
-            if fstop_raw:
-                try:
-                    fval = float(fstop_raw)
-                    fnumber_val = (int(fval * 10), 10)
-                except ValueError:
-                    pass
-            shutter_val = None
-            if shutter_raw:
-                try:
-                    if "/" in shutter_raw:
-                        num, den = shutter_raw.split("/")
-                        shutter_val = (int(num), int(den))
-                    else:
-                        shutter_val = (1, int(shutter_raw))
-                except ValueError:
-                    pass
-
-            w, h = _get_image_dimensions(file_path, fmt)
-            blob = make_custom_exif_blob(
-                width=w, height=h,
-                make=make or None, model=model or None,
-                lens=lens or None, software=software or None,
-                date_str=date_str or None,
-                iso=iso, fnumber=fnumber_val,
-                shutter=shutter_val, focal=focal,
-                description=description or None,
-                artist=artist or None,
-                copyright_s=copyright_s or None,
+            params = _prompt_custom_exif(
+                console, f"Custom EXIF for [cyan]{file_path.name}[/cyan]"
             )
+            if params is None:
+                continue
+            w, h = _get_image_dimensions(file_path, fmt)
+            blob = make_custom_exif_blob(width=w, height=h, **params)
 
             default_name = f"{file_path.stem}_custom"
             name = _prompt_filename(console, "Output filename", default=default_name)

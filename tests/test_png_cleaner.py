@@ -129,7 +129,7 @@ class TestCleanPng:
     def test_clean_injects_exif(self):
         chunks = build_minimal_png_chunks()
         data = rebuild_png(chunks)
-        cleaned = clean_png(data, organic=True)
+        cleaned = clean_png(data, inject_exif=True)
         parsed = read_chunks(cleaned)
         types = [ct for ct, _, _ in parsed]
         assert b"eXIf" in types

@@ -103,6 +103,29 @@ mtsb clean image.png --design
   [5] Exit
 ```
 
+### 📦 Batch Processing (All / Multiple Images)
+
+Select **`a`** for all images, or pick several at once (e.g. `1,3,5-8`). Instead of asking for every image one by one, `mtsb` shows **one action menu** and applies it to every selected image together:
+
+```
+  Batch mode - 5 images selected
+  All results will be saved to the output/ folder
+
+  [1] Info - Show ALL metadata for all selected
+  [2] Clean - Strip AI metadata for all → output/ folder
+  [3] Data Manipulate - Modify metadata for all
+       [A] Auto Organic - inject realistic camera EXIF for all
+       [C] Custom Edit - type metadata once, apply to all
+       [D] Add Design App - Photoshop/Procreate/Canva style
+  [4] Back to scan results
+  [5] Exit
+```
+
+- Every processed image is saved to `output/` as **`<name>_output.<ext>`**
+- If that filename already exists (or two selected images share a name), `_1`, `_2`, `_3` … is appended automatically — nothing is overwritten
+- A progress bar runs through all images, and a summary shows saved/failed results; a failed image won't stop the rest
+- Custom Edit fields are entered once and applied to all selected images
+
 **Navigation tips:**
 - Type **`b`** or **`c`** at any filename prompt to cancel and return to the previous menu
 - Press **`Ctrl+C`** at any prompt to cancel and go back
